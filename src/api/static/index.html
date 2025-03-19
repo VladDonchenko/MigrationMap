@@ -1,0 +1,1276 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Migration Map</title>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.7.1/dist/leaflet.css" />
+    <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.4.1/dist/MarkerCluster.css" />
+    <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.4.1/dist/MarkerCluster.Default.css" />
+    <style>
+        body { margin: 0; padding: 0; }
+        #map { position: absolute; top: 0; bottom: 0; width: 100%; }
+        .controls {
+            position: absolute;
+            top: 10px;
+            right: 10px;
+            z-index: 1000;
+            background: white;
+            padding: 10px;
+            border-radius: 5px;
+            box-shadow: 0 0 10px rgba(0,0,0,0.2);
+        }
+        .controls button {
+            display: block;
+            margin: 5px 0;
+            padding: 8px 15px;
+            background: #4CAF50;
+            color: white;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+        }
+        .controls button:hover {
+            background: #45a049;
+        }
+        .controls button.active {
+            background: #2E7D32;
+        }
+        .filter-group {
+            margin: 10px 0;
+            padding: 10px;
+            border-top: 1px solid #ddd;
+        }
+        .filter-group h3 {
+            margin: 0 0 10px 0;
+            font-size: 14px;
+            color: #666;
+        }
+        .city-popup {
+            font-family: Arial, sans-serif;
+        }
+        .city-popup h3 {
+            margin: 0 0 10px 0;
+            color: #333;
+        }
+        .city-popup .stats {
+            margin: 5px 0;
+            padding: 5px;
+            background: #f5f5f5;
+            border-radius: 3px;
+        }
+        .migration-arrow {
+            stroke-width: 2;
+            stroke-linecap: round;
+        }
+        .mouse-position {
+            position: absolute;
+            bottom: 10px;
+            right: 10px;
+            background: white;
+            padding: 5px 10px;
+            border-radius: 4px;
+            box-shadow: 0 0 10px rgba(0,0,0,0.2);
+            font-size: 12px;
+            z-index: 1000;
+        }
+    </style>
+</head>
+<body>
+    <div id="map"></div>
+    <div class="controls">
+        <div class="filter-group">
+            <h3>Тип миграции:</h3>
+            <button onclick="setFilter('all')" class="active">Общая</button>
+            <button onclick="setFilter('immigration')">Въезжающие</button>
+            <button onclick="setFilter('emigration')">Выезжающие</button>
+        </div>
+        <button onclick="loadSampleData()">Загрузить тестовые данные</button>
+        <button onclick="clearMap()">Очистить карту</button>
+        <button onclick="resetCitySelection()" class="reset-city" style="display: none; background: #f44336;">Сбросить выбор города</button>
+    </div>
+    <div class="mouse-position"></div>
+
+    <script src="https://unpkg.com/leaflet@1.7.1/dist/leaflet.js"></script>
+    <script src="https://unpkg.com/leaflet.markercluster@1.4.1/dist/leaflet.markercluster.js"></script>
+    <script src="https://d3js.org/d3.v7.min.js"></script>
+    <script>
+        // Инициализация карты с улучшенными настройками
+        var map = L.map('map', {
+            center: [20, 0],
+            zoom: 2,
+            dragging: true,
+            draggingCursor: 'grab',
+            draggingCursorActive: 'grabbing',
+            wheelDebounceTime: 40,
+            wheelPxPerZoomLevel: 100,
+            maxBounds: [[-90, -180], [90, 180]],
+            maxBoundsViscosity: 0.5,
+            inertia: true,
+            inertiaDeceleration: 3000,
+            inertiaMaxSpeed: 3000,
+            zoomControl: true,
+            attributionControl: true,
+            scrollWheelZoom: true,
+            doubleClickZoom: true,
+            boxZoom: true,
+            keyboard: true,
+            keyboardPanDelta: 80,
+            keyboardZoomDelta: 1,
+            tap: true,
+            touchZoom: true,
+            tapTolerance: 15,
+            tapHold: true
+        });
+
+        // Добавляем слой карты
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            attribution: '© OpenStreetMap contributors'
+        }).addTo(map);
+
+        // Добавляем поддержку перетаскивания колесиком мыши
+        map.on('mousedown', function(e) {
+            if (e.originalEvent.button === 1) { // Колесико мыши
+                map.dragging.enable();
+                map.dragging._dragging = true;
+                map.dragging._startPos = map.containerPointToLatLng([e.originalEvent.clientX, e.originalEvent.clientY]);
+                map.dragging._startPoint = [e.originalEvent.clientX, e.originalEvent.clientY];
+            }
+        });
+
+        map.on('mouseup', function(e) {
+            if (e.originalEvent.button === 1) {
+                map.dragging.disable();
+                map.dragging._dragging = false;
+            }
+        });
+
+        map.on('mousemove', function(e) {
+            if (map.dragging._dragging) {
+                const currentPoint = [e.originalEvent.clientX, e.originalEvent.clientY];
+                const dx = currentPoint[0] - map.dragging._startPoint[0];
+                const dy = currentPoint[1] - map.dragging._startPoint[1];
+                
+                // Увеличиваем чувствительность
+                const sensitivity = 2.0;
+                const latDiff = (dy / map.getContainer().clientHeight) * sensitivity;
+                const lngDiff = (dx / map.getContainer().clientWidth) * sensitivity;
+                
+                map.setView([
+                    map.getCenter().lat - latDiff,
+                    map.getCenter().lng + lngDiff
+                ]);
+                
+                map.dragging._startPoint = currentPoint;
+            }
+        });
+
+        // Предотвращаем стандартное поведение колесика мыши
+        map.getContainer().addEventListener('wheel', function(e) {
+            if (e.button === 1) {
+                e.preventDefault();
+            }
+        }, { passive: false });
+
+        // Добавляем отображение координат мыши
+        var mousePosition = L.control({ position: 'bottomright' });
+        mousePosition.onAdd = function(map) {
+            var div = L.DomUtil.create('div', 'mouse-position');
+            div.style.backgroundColor = 'white';
+            div.style.padding = '5px 10px';
+            div.style.borderRadius = '4px';
+            div.style.boxShadow = '0 0 10px rgba(0,0,0,0.2)';
+            div.style.fontSize = '12px';
+            this._div = div; // Сохраняем ссылку на div
+            return div;
+        };
+        mousePosition.update = function(e) {
+            if (this._div) {
+                this._div.innerHTML = `Широта: ${e.latlng.lat.toFixed(4)}, Долгота: ${e.latlng.lng.toFixed(4)}`;
+            }
+        };
+        mousePosition.addTo(map);
+
+        // Добавляем обработчик движения мыши
+        map.on('mousemove', function(e) {
+            if (mousePosition && mousePosition.update) {
+                mousePosition.update(e);
+            }
+        });
+
+        // Добавляем подсказку о навигации
+        var navigationHint = L.control({ position: 'topleft' });
+        navigationHint.onAdd = function(map) {
+            var div = L.DomUtil.create('div', 'navigation-hint');
+            div.style.backgroundColor = 'white';
+            div.style.padding = '5px 10px';
+            div.style.borderRadius = '4px';
+            div.style.boxShadow = '0 0 10px rgba(0,0,0,0.2)';
+            div.style.fontSize = '12px';
+            div.innerHTML = 'Зажмите колесико мыши для перемещения';
+            return div;
+        };
+        navigationHint.addTo(map);
+
+        // Удаляем подсказку через 5 секунд
+        setTimeout(function() {
+            map.removeControl(navigationHint);
+        }, 5000);
+
+        // Хранение данных
+        var markers = {};
+        var migrationLines = {};
+        var cityStats = {};
+        var currentFilter = 'all';
+        var selectedCity = null;
+        var allMigrationLines = {}; // Храним все линии для возможности сброса
+
+        // Функция для установки фильтра
+        function setFilter(filter) {
+            // Если город не выбран и пытаемся установить фильтр въезжающих/выезжающих
+            if (!selectedCity && (filter === 'immigration' || filter === 'emigration')) {
+                alert('Пожалуйста, сначала выберите город на карте');
+                return;
+            }
+            
+            currentFilter = filter;
+            
+            // Обновляем стили кнопок
+            document.querySelectorAll('.filter-group button').forEach(button => {
+                button.classList.remove('active');
+            });
+            event.target.classList.add('active');
+            
+            // Обновляем отображение линий
+            updateLinesVisibility();
+            
+            // Обновляем цвета линий
+            Object.values(migrationLines).forEach(({line}) => {
+                line.fire('filterchange');
+            });
+        }
+
+        // Функция для обновления видимости линий
+        function updateLinesVisibility() {
+            Object.values(migrationLines).forEach(({line}) => {
+                if (selectedCity) {
+                    // При выбранном городе показываем только связанные линии
+                    const isRelated = line.sourceCity === selectedCity || line.targetCity === selectedCity;
+                    
+                    if (isRelated) {
+                        // В зависимости от фильтра показываем только нужные направления
+                        if (currentFilter === 'immigration') {
+                            // Показываем только линии, где выбранный город - цель
+                            line.setStyle({ 
+                                opacity: line.targetCity === selectedCity ? 0.8 : 0 
+                            });
+                        } else if (currentFilter === 'emigration') {
+                            // Показываем только линии, где выбранный город - источник
+                            line.setStyle({ 
+                                opacity: line.sourceCity === selectedCity ? 0.8 : 0 
+                            });
+                        } else {
+                            // В общем режиме показываем все связанные линии
+                            line.setStyle({ opacity: 0.8 });
+                        }
+                    } else {
+                        line.setStyle({ opacity: 0 });
+                    }
+                } else {
+                    // В общем режиме показываем все линии
+                    line.setStyle({ opacity: 0.8 });
+                }
+            });
+        }
+
+        // Функция для сброса выбранного города
+        function resetCitySelection() {
+            selectedCity = null;
+            document.querySelector('.reset-city').style.display = 'none';
+            // Сбрасываем фильтр на общий режим
+            setFilter('all');
+            updateLinesVisibility();
+        }
+
+        // Функция для получения цвета в зависимости от количества мигрантов
+        function getMigrationColor(count, maxCount) {
+            const ratio = count / maxCount;
+            const hue = (1 - ratio) * 120; // От зеленого (120) к красному (0)
+            return `hsl(${hue}, 100%, 50%)`;
+        }
+
+        // Функция для создания дуги между двумя точками
+        function createArc(start, end, offset = 0.1) {
+            // Проверяем корректность входных данных
+            if (!start || !end || typeof start.lat !== 'number' || typeof start.lng !== 'number' || 
+                typeof end.lat !== 'number' || typeof end.lng !== 'number') {
+                console.warn('Некорректные координаты для создания дуги:', { start, end });
+                return null;
+            }
+            
+            const lat1 = start.lat;
+            const lng1 = start.lng;
+            const lat2 = end.lat;
+            const lng2 = end.lng;
+            
+            // Проверяем, что координаты находятся в допустимом диапазоне
+            if (lat1 < -90 || lat1 > 90 || lat2 < -90 || lat2 > 90 || 
+                lng1 < -180 || lng1 > 180 || lng2 < -180 || lng2 > 180) {
+                console.warn('Координаты вне допустимого диапазона:', { lat1, lng1, lat2, lng2 });
+                return null;
+            }
+            
+            // Вычисляем расстояние между точками
+            const dx = lng2 - lng1;
+            const dy = lat2 - lat1;
+            const distance = Math.sqrt(dx * dx + dy * dy);
+            
+            // Проверяем минимальное расстояние
+            if (distance < 0.0001) {
+                console.warn('Слишком близкие точки для создания дуги:', { lat1, lng1, lat2, lng2 });
+                return null;
+            }
+            
+            // Создаем точки дуги
+            const points = [];
+            const steps = 20;
+            
+            // Добавляем начальную точку
+            points.push([lat1, lng1]);
+            
+            // Создаем промежуточные точки дуги
+            for (let i = 1; i < steps; i++) {
+                const t = i / steps;
+                // Используем более простую формулу для дуги
+                const lat = lat1 + (lat2 - lat1) * t + Math.sin(t * Math.PI) * offset * distance * 0.3;
+                const lng = lng1 + (lng2 - lng1) * t;
+                points.push([lat, lng]);
+            }
+            
+            // Добавляем конечную точку
+            points.push([lat2, lng2]);
+            
+            return points;
+        }
+
+        // Функция для создания региональной дуги
+        function createRegionalArc(start, end, offset = 0.05) {
+            // Проверяем корректность входных данных
+            if (!start || !end || typeof start.lat !== 'number' || typeof start.lng !== 'number' || 
+                typeof end.lat !== 'number' || typeof end.lng !== 'number') {
+                console.warn('Некорректные координаты для создания региональной дуги:', { start, end });
+                return null;
+            }
+            
+            const lat1 = start.lat;
+            const lng1 = start.lng;
+            const lat2 = end.lat;
+            const lng2 = end.lng;
+            
+            // Проверяем, что координаты находятся в допустимом диапазоне
+            if (lat1 < -90 || lat1 > 90 || lat2 < -90 || lat2 > 90 || 
+                lng1 < -180 || lng1 > 180 || lng2 < -180 || lng2 > 180) {
+                console.warn('Координаты вне допустимого диапазона для региональной дуги:', { lat1, lng1, lat2, lng2 });
+                return null;
+            }
+            
+            // Вычисляем расстояние между точками
+            const dx = lng2 - lng1;
+            const dy = lat2 - lat1;
+            const distance = Math.sqrt(dx * dx + dy * dy);
+            
+            // Проверяем минимальное расстояние
+            if (distance < 0.0001) {
+                console.warn('Слишком близкие точки для создания региональной дуги:', { lat1, lng1, lat2, lng2 });
+                return null;
+            }
+            
+            // Создаем точки дуги
+            const points = [];
+            const steps = 15; // Меньше точек для более короткой дуги
+            
+            // Добавляем начальную точку
+            points.push([lat1, lng1]);
+            
+            // Создаем промежуточные точки дуги
+            for (let i = 1; i < steps; i++) {
+                const t = i / steps;
+                // Используем более простую формулу для региональных дуг
+                const lat = lat1 + (lat2 - lat1) * t + Math.sin(t * Math.PI) * offset * distance * 0.2;
+                const lng = lng1 + (lng2 - lng1) * t;
+                points.push([lat, lng]);
+            }
+            
+            // Добавляем конечную точку
+            points.push([lat2, lng2]);
+            
+            return points;
+        }
+
+        // Функция для проверки масштаба карты
+        function checkZoomLevel() {
+            const zoom = map.getZoom();
+            const shouldShowRegional = zoom >= 8; // Показывать региональные миграции при масштабе >= 8
+            
+            if (shouldShowRegional !== isRegionalVisible) {
+                isRegionalVisible = shouldShowRegional;
+                updateRegionalVisibility();
+            }
+        }
+
+        // Функция для обновления видимости региональных миграций
+        function updateRegionalVisibility() {
+            Object.values(regionalMigrationLines).forEach(({emigrationLine, immigrationLine, emigrationArrow, immigrationArrow}) => {
+                const opacity = isRegionalVisible ? 0.8 : 0;
+                emigrationLine.setStyle({ opacity });
+                immigrationLine.setStyle({ opacity });
+                emigrationArrow.setStyle({ opacity });
+                immigrationArrow.setStyle({ opacity });
+            });
+        }
+
+        // Функция для отображения данных о миграции
+        function displayMigrationData(data) {
+            clearMap();
+            
+            // Находим максимальное количество мигрантов для нормализации цветов
+            const maxCount = Math.max(...data.migration_flows.map(flow => flow.count));
+            
+            // Создаем маркеры городов
+            data.city_stats.forEach(city => {
+                const marker = L.marker([city.latitude, city.longitude])
+                    .bindPopup(createCityPopup(city, data.migration_flows))
+                    .addTo(map);
+                
+                // Добавляем обработчик клика
+                marker.on('click', function(e) {
+                    selectedCity = city.city;
+                    document.querySelector('.reset-city').style.display = 'block';
+                    updateLinesVisibility();
+                });
+                
+                markers[city.city] = marker;
+                cityStats[city.city] = city;
+                console.log(`Создан маркер для города: ${city.city}`);
+            });
+            
+            // Создаем линии миграции
+            data.migration_flows.forEach(flow => {
+                const source = markers[flow.source_city];
+                const target = markers[flow.target_city];
+                
+                if (!source || !target) {
+                    console.warn(`Пропущена миграция: ${flow.source_city} → ${flow.target_city} (маркеры не найдены)`);
+                    return;
+                }
+                
+                const sourceLatLng = source.getLatLng();
+                const targetLatLng = target.getLatLng();
+                
+                if (!sourceLatLng || !targetLatLng) {
+                    console.warn(`Пропущена миграция: ${flow.source_city} → ${flow.target_city} (координаты не найдены)`);
+                    return;
+                }
+                
+                const weight = Math.max(1, Math.min(flow.count / maxCount * 10, 5));
+                
+                // Создаем линию между городами
+                const points = [
+                    [sourceLatLng.lat, sourceLatLng.lng],
+                    [targetLatLng.lat, targetLatLng.lng]
+                ];
+                
+                // Создаем одну линию с информацией о городах
+                const line = L.polyline(points, {
+                    color: currentFilter === 'immigration' ? '#2196F3' : // Синий для въезжающих
+                           currentFilter === 'emigration' ? '#f44336' : // Красный для выезжающих
+                           '#4CAF50', // По умолчанию зеленый
+                    weight: weight,
+                    opacity: 0.8,
+                    lineCap: 'round'
+                }).addTo(map);
+                
+                // Сохраняем информацию о городах в объекте линии
+                line.sourceCity = flow.source_city;
+                line.targetCity = flow.target_city;
+                
+                // Обновляем цвет линии при изменении фильтра
+                line.on('filterchange', function() {
+                    this.setStyle({
+                        color: currentFilter === 'immigration' ? '#2196F3' : // Синий для въезжающих
+                               currentFilter === 'emigration' ? '#f44336' : // Красный для выезжающих
+                               '#4CAF50' // По умолчанию зеленый
+                    });
+                });
+                
+                // Добавляем всплывающую подсказку с информацией о миграции
+                const tooltipContent = `
+                    <div style="font-family: Arial, sans-serif; padding: 5px;">
+                        <strong>${flow.source_city} → ${flow.target_city}</strong><br>
+                        Количество мигрантов: ${flow.count.toLocaleString()} чел.<br>
+                        <small style="color: #666;">Нажмите для подробностей</small>
+                    </div>
+                `;
+                
+                line.bindTooltip(tooltipContent, {
+                    permanent: false,
+                    direction: 'auto',
+                    className: 'migration-tooltip',
+                    offset: [0, -10]
+                });
+                
+                // Добавляем обработчик клика для показа подробной информации
+                const popupContent = `
+                    <div style="font-family: Arial, sans-serif; padding: 10px;">
+                        <h3 style="margin: 0 0 10px 0;">Детали миграции</h3>
+                        <p><strong>Откуда:</strong> ${flow.source_city}</p>
+                        <p><strong>Куда:</strong> ${flow.target_city}</p>
+                        <p><strong>Количество мигрантов:</strong> ${flow.count.toLocaleString()} чел.</p>
+                        <p><strong>Статистика городов:</strong></p>
+                        <ul style="margin: 5px 0; padding-left: 20px;">
+                            <li>${flow.source_city}: ${cityStats[flow.source_city].population.toLocaleString()} чел.</li>
+                            <li>${flow.target_city}: ${cityStats[flow.target_city].population.toLocaleString()} чел.</li>
+                        </ul>
+                    </div>
+                `;
+                
+                line.bindPopup(popupContent);
+                
+                // Обновляем информацию при изменении фильтра
+                line.on('filterchange', function() {
+                    // Определяем, является ли текущий город источником или целью
+                    const isSource = flow.source_city === selectedCity;
+                    const isTarget = flow.target_city === selectedCity;
+                    
+                    // Показываем информацию только если линия связана с выбранным городом
+                    if (isSource || isTarget) {
+                        let newTooltipContent, newPopupContent;
+                        
+                        if (currentFilter === 'immigration') {
+                            // Режим въезжающих: показываем направление к выбранному городу
+                            newTooltipContent = `
+                                <div style="font-family: Arial, sans-serif; padding: 5px;">
+                                    <strong>${flow.source_city} → ${selectedCity}</strong><br>
+                                    Количество мигрантов: ${flow.count.toLocaleString()} чел.<br>
+                                    <small style="color: #666;">Нажмите для подробностей</small>
+                                </div>
+                            `;
+                            
+                            newPopupContent = `
+                                <div style="font-family: Arial, sans-serif; padding: 10px;">
+                                    <h3 style="margin: 0 0 10px 0;">Детали миграции</h3>
+                                    <p><strong>Откуда:</strong> ${flow.source_city}</p>
+                                    <p><strong>Куда:</strong> ${selectedCity}</p>
+                                    <p><strong>Количество мигрантов:</strong> ${flow.count.toLocaleString()} чел.</p>
+                                    <p><strong>Статистика городов:</strong></p>
+                                    <ul style="margin: 5px 0; padding-left: 20px;">
+                                        <li>${flow.source_city}: ${cityStats[flow.source_city].population.toLocaleString()} чел.</li>
+                                        <li>${selectedCity}: ${cityStats[selectedCity].population.toLocaleString()} чел.</li>
+                                    </ul>
+                                </div>
+                            `;
+                        } else if (currentFilter === 'emigration') {
+                            // Режим выезжающих: показываем направление от выбранного города
+                            newTooltipContent = `
+                                <div style="font-family: Arial, sans-serif; padding: 5px;">
+                                    <strong>${selectedCity} → ${flow.target_city}</strong><br>
+                                    Количество мигрантов: ${flow.count.toLocaleString()} чел.<br>
+                                    <small style="color: #666;">Нажмите для подробностей</small>
+                                </div>
+                            `;
+                            
+                            newPopupContent = `
+                                <div style="font-family: Arial, sans-serif; padding: 10px;">
+                                    <h3 style="margin: 0 0 10px 0;">Детали миграции</h3>
+                                    <p><strong>Откуда:</strong> ${selectedCity}</p>
+                                    <p><strong>Куда:</strong> ${flow.target_city}</p>
+                                    <p><strong>Количество мигрантов:</strong> ${flow.count.toLocaleString()} чел.</p>
+                                    <p><strong>Статистика городов:</strong></p>
+                                    <ul style="margin: 5px 0; padding-left: 20px;">
+                                        <li>${selectedCity}: ${cityStats[selectedCity].population.toLocaleString()} чел.</li>
+                                        <li>${flow.target_city}: ${cityStats[flow.target_city].population.toLocaleString()} чел.</li>
+                                    </ul>
+                                </div>
+                            `;
+                        } else {
+                            // Общий режим: показываем реальное направление
+                            newTooltipContent = tooltipContent;
+                            newPopupContent = popupContent;
+                        }
+                        
+                        this.bindTooltip(newTooltipContent);
+                        this.bindPopup(newPopupContent);
+                    }
+                });
+                
+                migrationLines[`${flow.source_city}-${flow.target_city}`] = { line };
+                allMigrationLines[`${flow.source_city}-${flow.target_city}`] = { line };
+                
+                console.log(`Создана миграция: ${flow.source_city} → ${flow.target_city}`);
+            });
+            
+            // Применяем текущий фильтр
+            updateLinesVisibility();
+            
+            // Масштабируем карту, чтобы показать все маркеры
+            const bounds = L.latLngBounds(Object.values(markers).map(m => m.getLatLng()));
+            map.fitBounds(bounds);
+        }
+
+        // Функция для создания всплывающего окна с информацией о городе
+        function createCityPopup(city, migrationFlows) {
+            // Собираем статистику по выезжающим
+            const emigrationStats = migrationFlows
+                .filter(flow => flow.source_city === city.city)
+                .map(flow => ({
+                    city: flow.target_city,
+                    count: flow.count
+                }))
+                .sort((a, b) => b.count - a.count);
+
+            // Собираем статистику по въезжающим
+            const immigrationStats = migrationFlows
+                .filter(flow => flow.target_city === city.city)
+                .map(flow => ({
+                    city: flow.source_city,
+                    count: flow.count
+                }))
+                .sort((a, b) => b.count - a.count);
+
+            // Вычисляем общее количество въезжающих и выезжающих
+            const totalImmigration = immigrationStats.reduce((sum, stat) => sum + stat.count, 0);
+            const totalEmigration = emigrationStats.reduce((sum, stat) => sum + stat.count, 0);
+
+            return `
+                <div class="city-popup">
+                    <h3>${city.city}</h3>
+                    <div class="stats">
+                        <strong>Население:</strong> ${city.population.toLocaleString()} чел.
+                    </div>
+                    <div class="stats">
+                        <details>
+                            <summary><strong>Выехало:</strong> ${totalEmigration.toLocaleString()} чел.</summary>
+                            <div class="migration-details">
+                                ${emigrationStats.map(stat => `
+                                    <div class="migration-item">
+                                        <span class="city-name">${stat.city}</span>
+                                        <span class="count">${stat.count.toLocaleString()} чел.</span>
+                                    </div>
+                                `).join('')}
+                            </div>
+                        </details>
+                    </div>
+                    <div class="stats">
+                        <details>
+                            <summary><strong>Въехало:</strong> ${totalImmigration.toLocaleString()} чел.</summary>
+                            <div class="migration-details">
+                                ${immigrationStats.map(stat => `
+                                    <div class="migration-item">
+                                        <span class="city-name">${stat.city}</span>
+                                        <span class="count">${stat.count.toLocaleString()} чел.</span>
+                                    </div>
+                                `).join('')}
+                            </div>
+                        </details>
+                    </div>
+                    <div class="stats">
+                        <strong>Чистая миграция:</strong> ${(totalImmigration - totalEmigration).toLocaleString()} чел.
+                    </div>
+                </div>
+                <style>
+                    .migration-details {
+                        margin-top: 5px;
+                        max-height: 200px;
+                        overflow-y: auto;
+                        background: #f8f9fa;
+                        border-radius: 4px;
+                        padding: 5px;
+                    }
+                    .migration-item {
+                        display: flex;
+                        justify-content: space-between;
+                        padding: 3px 5px;
+                        border-bottom: 1px solid #eee;
+                    }
+                    .migration-item:last-child {
+                        border-bottom: none;
+                    }
+                    .city-name {
+                        color: #333;
+                    }
+                    .count {
+                        color: #666;
+                        font-size: 0.9em;
+                    }
+                    details {
+                        cursor: pointer;
+                    }
+                    details summary {
+                        outline: none;
+                    }
+                    details summary:hover {
+                        color: #2196F3;
+                    }
+                </style>
+            `;
+        }
+
+        // Функция для загрузки тестовых данных
+        async function loadSampleData() {
+            try {
+                const response = await fetch('/analyze', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({
+                        migration_data: [
+                            {
+                                migration_id: "1",
+                                city: "Москва",
+                                timestamp: "2023-01-01",
+                                count: 5000
+                            },
+                            {
+                                migration_id: "1",
+                                city: "Санкт-Петербург",
+                                timestamp: "2023-01-01",
+                                count: 4000
+                            },
+                            {
+                                migration_id: "2",
+                                city: "Санкт-Петербург",
+                                timestamp: "2023-01-01",
+                                count: 3000
+                            },
+                            {
+                                migration_id: "2",
+                                city: "Новосибирск",
+                                timestamp: "2023-01-01",
+                                count: 2500
+                            },
+                            {
+                                migration_id: "3",
+                                city: "Москва",
+                                timestamp: "2023-01-01",
+                                count: 3500
+                            },
+                            {
+                                migration_id: "3",
+                                city: "Казань",
+                                timestamp: "2023-01-01",
+                                count: 2800
+                            },
+                            {
+                                migration_id: "4",
+                                city: "Новосибирск",
+                                timestamp: "2023-01-01",
+                                count: 2000
+                            },
+                            {
+                                migration_id: "4",
+                                city: "Томск",
+                                timestamp: "2023-01-01",
+                                count: 1500
+                            },
+                            {
+                                migration_id: "5",
+                                city: "Казань",
+                                timestamp: "2023-01-01",
+                                count: 1800
+                            },
+                            {
+                                migration_id: "5",
+                                city: "Уфа",
+                                timestamp: "2023-01-01",
+                                count: 1200
+                            },
+                            {
+                                migration_id: "6",
+                                city: "Киев",
+                                timestamp: "2023-01-01",
+                                count: 4500
+                            },
+                            {
+                                migration_id: "6",
+                                city: "Харьков",
+                                timestamp: "2023-01-01",
+                                count: 3800
+                            },
+                            {
+                                migration_id: "7",
+                                city: "Одесса",
+                                timestamp: "2023-01-01",
+                                count: 3200
+                            },
+                            {
+                                migration_id: "7",
+                                city: "Днепр",
+                                timestamp: "2023-01-01",
+                                count: 2800
+                            },
+                            {
+                                migration_id: "8",
+                                city: "Киев",
+                                timestamp: "2023-01-01",
+                                count: 4200
+                            },
+                            {
+                                migration_id: "8",
+                                city: "Харьков",
+                                timestamp: "2023-01-01",
+                                count: 3800
+                            },
+                            {
+                                migration_id: "9",
+                                city: "Одесса",
+                                timestamp: "2023-01-01",
+                                count: 3500
+                            },
+                            {
+                                migration_id: "9",
+                                city: "Днепр",
+                                timestamp: "2023-01-01",
+                                count: 3200
+                            },
+                            {
+                                migration_id: "10",
+                                city: "Львов",
+                                timestamp: "2023-01-01",
+                                count: 2800
+                            },
+                            {
+                                migration_id: "10",
+                                city: "Киев",
+                                timestamp: "2023-01-01",
+                                count: 2500
+                            },
+                            {
+                                migration_id: "11",
+                                city: "Донецк",
+                                timestamp: "2023-01-01",
+                                count: 2200
+                            },
+                            {
+                                migration_id: "11",
+                                city: "Запорожье",
+                                timestamp: "2023-01-01",
+                                count: 2000
+                            },
+                            {
+                                migration_id: "12",
+                                city: "Кривой Рог",
+                                timestamp: "2023-01-01",
+                                count: 1800
+                            },
+                            {
+                                migration_id: "12",
+                                city: "Днепр",
+                                timestamp: "2023-01-01",
+                                count: 1600
+                            },
+                            {
+                                migration_id: "13",
+                                city: "Николаев",
+                                timestamp: "2023-01-01",
+                                count: 1500
+                            },
+                            {
+                                migration_id: "13",
+                                city: "Одесса",
+                                timestamp: "2023-01-01",
+                                count: 1400
+                            },
+                            {
+                                migration_id: "14",
+                                city: "Мариуполь",
+                                timestamp: "2023-01-01",
+                                count: 1300
+                            },
+                            {
+                                migration_id: "14",
+                                city: "Донецк",
+                                timestamp: "2023-01-01",
+                                count: 1200
+                            },
+                            {
+                                migration_id: "15",
+                                city: "Винница",
+                                timestamp: "2023-01-01",
+                                count: 1100
+                            },
+                            {
+                                migration_id: "15",
+                                city: "Киев",
+                                timestamp: "2023-01-01",
+                                count: 1000
+                            },
+                            {
+                                migration_id: "16",
+                                city: "Херсон",
+                                timestamp: "2023-01-01",
+                                count: 900
+                            },
+                            {
+                                migration_id: "16",
+                                city: "Одесса",
+                                timestamp: "2023-01-01",
+                                count: 800
+                            },
+                            {
+                                migration_id: "17",
+                                city: "Полтава",
+                                timestamp: "2023-01-01",
+                                count: 750
+                            },
+                            {
+                                migration_id: "17",
+                                city: "Харьков",
+                                timestamp: "2023-01-01",
+                                count: 700
+                            },
+                            {
+                                migration_id: "18",
+                                city: "Сумы",
+                                timestamp: "2023-01-01",
+                                count: 650
+                            },
+                            {
+                                migration_id: "18",
+                                city: "Харьков",
+                                timestamp: "2023-01-01",
+                                count: 600
+                            },
+                            {
+                                migration_id: "19",
+                                city: "Черкассы",
+                                timestamp: "2023-01-01",
+                                count: 550
+                            },
+                            {
+                                migration_id: "19",
+                                city: "Киев",
+                                timestamp: "2023-01-01",
+                                count: 500
+                            },
+                            {
+                                migration_id: "20",
+                                city: "Житомир",
+                                timestamp: "2023-01-01",
+                                count: 450
+                            },
+                            {
+                                migration_id: "20",
+                                city: "Киев",
+                                timestamp: "2023-01-01",
+                                count: 400
+                            },
+                            {
+                                migration_id: "21",
+                                city: "Хмельницкий",
+                                timestamp: "2023-01-01",
+                                count: 350
+                            },
+                            {
+                                migration_id: "21",
+                                city: "Львов",
+                                timestamp: "2023-01-01",
+                                count: 300
+                            },
+                            {
+                                migration_id: "22",
+                                city: "Чернигов",
+                                timestamp: "2023-01-01",
+                                count: 250
+                            },
+                            {
+                                migration_id: "22",
+                                city: "Киев",
+                                timestamp: "2023-01-01",
+                                count: 200
+                            },
+                            {
+                                migration_id: "23",
+                                city: "Черновцы",
+                                timestamp: "2023-01-01",
+                                count: 180
+                            },
+                            {
+                                migration_id: "23",
+                                city: "Львов",
+                                timestamp: "2023-01-01",
+                                count: 150
+                            },
+                            {
+                                migration_id: "24",
+                                city: "Ивано-Франковск",
+                                timestamp: "2023-01-01",
+                                count: 120
+                            },
+                            {
+                                migration_id: "24",
+                                city: "Львов",
+                                timestamp: "2023-01-01",
+                                count: 100
+                            },
+                            {
+                                migration_id: "25",
+                                city: "Тернополь",
+                                timestamp: "2023-01-01",
+                                count: 90
+                            },
+                            {
+                                migration_id: "25",
+                                city: "Львов",
+                                timestamp: "2023-01-01",
+                                count: 80
+                            },
+                            {
+                                migration_id: "26",
+                                city: "Луцк",
+                                timestamp: "2023-01-01",
+                                count: 70
+                            },
+                            {
+                                migration_id: "26",
+                                city: "Львов",
+                                timestamp: "2023-01-01",
+                                count: 60
+                            },
+                            {
+                                migration_id: "27",
+                                city: "Ужгород",
+                                timestamp: "2023-01-01",
+                                count: 50
+                            },
+                            {
+                                migration_id: "27",
+                                city: "Львов",
+                                timestamp: "2023-01-01",
+                                count: 40
+                            }
+                        ],
+                        city_coordinates: [
+                            {
+                                city: "Москва",
+                                latitude: 55.7558,
+                                longitude: 37.6173
+                            },
+                            {
+                                city: "Санкт-Петербург",
+                                latitude: 59.9343,
+                                longitude: 30.3061
+                            },
+                            {
+                                city: "Новосибирск",
+                                latitude: 55.0084,
+                                longitude: 82.9357
+                            },
+                            {
+                                city: "Казань",
+                                latitude: 55.7887,
+                                longitude: 49.1221
+                            },
+                            {
+                                city: "Томск",
+                                latitude: 56.4977,
+                                longitude: 84.9744
+                            },
+                            {
+                                city: "Уфа",
+                                latitude: 54.7355,
+                                longitude: 55.9587
+                            },
+                            {
+                                city: "Подольск",
+                                latitude: 55.4319,
+                                longitude: 37.5457
+                            },
+                            {
+                                city: "Пушкин",
+                                latitude: 59.7212,
+                                longitude: 30.4045
+                            },
+                            {
+                                city: "Бердск",
+                                latitude: 54.7513,
+                                longitude: 83.0967
+                            },
+                            {
+                                city: "Киев",
+                                latitude: 50.4501,
+                                longitude: 30.5234
+                            },
+                            {
+                                city: "Харьков",
+                                latitude: 49.9935,
+                                longitude: 36.2304
+                            },
+                            {
+                                city: "Одесса",
+                                latitude: 46.4825,
+                                longitude: 30.7233
+                            },
+                            {
+                                city: "Днепр",
+                                latitude: 48.4647,
+                                longitude: 35.0462
+                            },
+                            {
+                                city: "Донецк",
+                                latitude: 48.0159,
+                                longitude: 37.8028
+                            },
+                            {
+                                city: "Запорожье",
+                                latitude: 47.8388,
+                                longitude: 35.1396
+                            },
+                            {
+                                city: "Львов",
+                                latitude: 49.8397,
+                                longitude: 24.0297
+                            },
+                            {
+                                city: "Кривой Рог",
+                                latitude: 47.9105,
+                                longitude: 33.3918
+                            },
+                            {
+                                city: "Николаев",
+                                latitude: 46.9750,
+                                longitude: 31.9946
+                            },
+                            {
+                                city: "Мариуполь",
+                                latitude: 47.0971,
+                                longitude: 37.5434
+                            },
+                            {
+                                city: "Винница",
+                                latitude: 49.2331,
+                                longitude: 28.4682
+                            },
+                            {
+                                city: "Херсон",
+                                latitude: 46.6354,
+                                longitude: 32.6169
+                            },
+                            {
+                                city: "Полтава",
+                                latitude: 49.5883,
+                                longitude: 34.5514
+                            },
+                            {
+                                city: "Сумы",
+                                latitude: 50.9077,
+                                longitude: 34.7981
+                            },
+                            {
+                                city: "Черкассы",
+                                latitude: 49.4444,
+                                longitude: 32.0598
+                            },
+                            {
+                                city: "Житомир",
+                                latitude: 50.2547,
+                                longitude: 28.6587
+                            },
+                            {
+                                city: "Хмельницкий",
+                                latitude: 49.4229,
+                                longitude: 26.9871
+                            },
+                            {
+                                city: "Чернигов",
+                                latitude: 51.4982,
+                                longitude: 31.2893
+                            },
+                            {
+                                city: "Черновцы",
+                                latitude: 48.2917,
+                                longitude: 25.9354
+                            },
+                            {
+                                city: "Ивано-Франковск",
+                                latitude: 48.9226,
+                                longitude: 24.7111
+                            },
+                            {
+                                city: "Тернополь",
+                                latitude: 49.5535,
+                                longitude: 25.5948
+                            },
+                            {
+                                city: "Луцк",
+                                latitude: 50.7472,
+                                longitude: 25.3254
+                            },
+                            {
+                                city: "Ужгород",
+                                latitude: 48.6208,
+                                longitude: 22.2879
+                            }
+                        ],
+                        regional_flows: [
+                            {
+                                source_city: "Подольск",
+                                target_city: "Москва",
+                                count: 800
+                            },
+                            {
+                                source_city: "Пушкин",
+                                target_city: "Санкт-Петербург",
+                                count: 600
+                            },
+                            {
+                                source_city: "Бердск",
+                                target_city: "Новосибирск",
+                                count: 700
+                            },
+                            {
+                                source_city: "Бровары",
+                                target_city: "Киев",
+                                count: 600
+                            },
+                            {
+                                source_city: "Ирпень",
+                                target_city: "Киев",
+                                count: 500
+                            },
+                            {
+                                source_city: "Подольск",
+                                target_city: "Харьков",
+                                count: 400
+                            }
+                        ]
+                    })
+                });
+                
+                if (!response.ok) {
+                    const errorText = await response.text();
+                    throw new Error(`HTTP error! status: ${response.status}, body: ${errorText}`);
+                }
+                
+                const data = await response.json();
+                console.log('Полученные данные:', data);
+                displayMigrationData(data);
+            } catch (error) {
+                console.error('Подробная ошибка:', error);
+                alert('Произошла ошибка при загрузке данных: ' + error.message);
+            }
+        }
+
+        // Функция для очистки карты
+        function clearMap() {
+            Object.values(markers).forEach(marker => marker.remove());
+            Object.values(migrationLines).forEach(({line}) => line.remove());
+            markers = {};
+            migrationLines = {};
+            cityStats = {};
+            selectedCity = null;
+            document.querySelector('.reset-city').style.display = 'none';
+        }
+    </script>
+</body>
+</html> 
